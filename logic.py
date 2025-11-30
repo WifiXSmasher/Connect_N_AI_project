@@ -1,5 +1,3 @@
-
-
 import math
 import random
 from copy import deepcopy
@@ -20,6 +18,29 @@ class ConnectN:
         self.depth = search_depth
         self.bot = bot_player
         self.board = [[EMPTY for _ in range(COLS)] for _ in range(ROWS)]
+        
+        # Zobrist hashing setup
+        self.zobrist_table = self._init_zobrist()
+        self.zobrist_hash = 0
+        
+        # Transposition table: {hash: (depth, score, flag, best_col)}
+        # flag: 0=exact, 1=lower_bound, 2=upper_bound
+        self.transposition_table = {}
+
+    def _init_zobrist(self):
+        """Initialize Zobrist hash table with random 64-bit numbers."""
+        random.seed(42)  # For reproducibility
+        table = {}
+        for r in range(self.rows):
+            for c in range(self.cols):
+                table[(r, c, PLAYER_X)] = random.getrandbits(64)
+                table[(r, c, PLAYER_O)] = random.getrandbits(64)
+        return table
+
+    def _update_hash(self, row, col, player):
+        """Update Zobrist hash when a piece is placed or removed."""
+        if player != EMPTY:
+            self.zobrist_hash ^= self.zobrist_table[(row, col, player)]
 
     # ---------- board helpers ----------
     def copy_board(self):
@@ -34,6 +55,9 @@ class ConnectN:
         for r in range(self.rows - 1, -1, -1):
             if board[r][col] == EMPTY:
                 board[r][col] = player
+                # Update hash if this is the main board
+                if board is self.board:
+                    self._update_hash(r, col, player)
                 return True
         return False
 
@@ -41,7 +65,11 @@ class ConnectN:
         """Remove the top piece from the chosen column."""
         for r in range(self.rows):
             if board[r][col] != EMPTY:
+                player = board[r][col]
                 board[r][col] = EMPTY
+                # Update hash if this is the main board
+                if board is self.board:
+                    self._update_hash(r, col, player)
                 return
 
     # ---------- win / draw checks ----------
@@ -136,24 +164,43 @@ class ConnectN:
 
         return score
 
-    # ---------- minimax with alpha-beta ----------
+    # ---------- minimax with alpha-beta and transposition table ----------
     def minimax(self, board, depth, alpha, beta, maximizingPlayer):
+        # Check transposition table
+        tt_entry = self.transposition_table.get(self.zobrist_hash)
+        if tt_entry is not None:
+            tt_depth, tt_score, tt_flag, tt_col = tt_entry
+            if tt_depth >= depth:
+                if tt_flag == 0:  # exact score
+                    return (tt_col, tt_score)
+                elif tt_flag == 1:  # lower bound
+                    alpha = max(alpha, tt_score)
+                elif tt_flag == 2:  # upper bound
+                    beta = min(beta, tt_score)
+                if alpha >= beta:
+                    return (tt_col, tt_score)
+        
         valid_moves = self.valid_moves()
         is_terminal = (
             self.check_win(board, PLAYER_X) or
             self.check_win(board, PLAYER_O) or
             self.is_draw(board)
         )
+        
         if depth == 0 or is_terminal:
             if is_terminal:
                 if self.check_win(board, self.bot):
-                    return (None, math.inf)
+                    score = math.inf
                 elif self.check_win(board, -self.bot):
-                    return (None, -math.inf)
+                    score = -math.inf
                 else:
-                    return (None, 0)
+                    score = 0
             else:
-                return (None, self.evaluate_board(board, self.bot))
+                score = self.evaluate_board(board, self.bot)
+            
+            # Store in transposition table with exact flag
+            self.transposition_table[self.zobrist_hash] = (depth, score, 0, None)
+            return (None, score)
 
         if maximizingPlayer:
             value = -math.inf
@@ -168,6 +215,10 @@ class ConnectN:
                 alpha = max(alpha, value)
                 if alpha >= beta:
                     break  # pruning
+            
+            
+            flag = 0 if value > alpha else 1 
+            self.transposition_table[self.zobrist_hash] = (depth, value, flag, best_col)
             return best_col, value
         else:
             value = math.inf
@@ -182,6 +233,10 @@ class ConnectN:
                 beta = min(beta, value)
                 if alpha >= beta:
                     break
+            
+            # Store in transposition table
+            flag = 0 if value < beta else 2  # exact or upper bound
+            self.transposition_table[self.zobrist_hash] = (depth, value, flag, best_col)
             return best_col, value
 
     # ---------- API ----------
@@ -220,10 +275,13 @@ class ConnectN:
                self.check_win(self.board, PLAYER_O) or \
                self.is_draw(self.board)
 
+    def get_stats(self):
+        """Return statistics about the transposition table."""
+        return f"Transposition table size: {len(self.transposition_table)} entries"
 
 
 if __name__ == "__main__":
-    print("=== Connect-N (6x7) AI ===")
+    print("=== Connect-N (6x7) AI with Transposition Table ===")
     try:
         n = int(input("Enter N (3–6): "))
         if not (3 <= n <= 6):
@@ -262,6 +320,7 @@ if __name__ == "__main__":
                 break
             game.play(move, game.bot)
             print(f"AI plays column {move}.")
+            print(game.get_stats())
         else:
             # Human move
             valid = False
@@ -287,4 +346,5 @@ if __name__ == "__main__":
         print("Player O wins!")
     else:
         print("It's a draw!")
-
+    
+    print(f"\nFinal {game.get_stats()}")
